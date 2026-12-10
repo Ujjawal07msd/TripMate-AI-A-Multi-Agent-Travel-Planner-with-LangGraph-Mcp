@@ -1,222 +1,185 @@
-# ✈️ TripMate AI — Multi-Agent Travel Planner with LangGraph & MCP
+# ✈️ TripMate AI — Multi-Agent Travel Planner with Model Context Protocol (MCP)
 
-**TripMate AI** is an end-to-end multi-agent AI travel planning web application built with **LangGraph**, **Model Context Protocol (MCP)**, **FastAPI**, **Groq**, and **PostgreSQL**. It takes a natural-language travel request, orchestrates specialized agents connected to remote and local MCP servers for flights, hotels, and real-time weather/forecasts, builds a budget-aware day-by-day itinerary, and delivers a structured travel plan with one-click copy and PDF export.
-
----
-
-## ✨ Key Features
-
-- **Multi-Agent LangGraph Workflow**: Sequential `StateGraph` coordinating five specialized agents (`flight_agent` → `hotel_agent` → `weather_agent` → `itinerary_agent` → `final_agent`).
-- **Model Context Protocol (MCP) Integration**: Uses `langchain-mcp-adapters` (`MultiServerMCPClient`) with isolated per-server initialization across three MCP servers:
-  - **Tavily MCP** (`streamable_http`) for live hotel & travel web search.
-  - **AviationStack MCP** (`stdio` via `uvx aviationstack-mcp`) for airport and airline data.
-  - **Custom Weather MCP Server** (`stdio` via `FastMCP` in `custom_weather_mcp_server.py`) for real-time weather and 5-step forecasts via OpenWeatherMap.
-- **Fast LLM Inference**: Powered by **Groq** via `langchain-groq` (`openai/gpt-oss-20b`).
-- **Persistent Thread Memory**: Uses `PostgresSaver` (`langgraph-checkpoint-postgres` + `psycopg`) in schema `part2_mcp` to persist conversation checkpoints per `thread_id`.
-- **Modern Web UI**: FastAPI + Jinja2 frontend with quick-prompt chips, Markdown rendering (`marked.js`), `Ctrl + Enter` shortcut, `localStorage` thread persistence, copy-to-clipboard, and PDF export (`html2pdf.js`).
-- **Docker Ready**: Includes a `Dockerfile` and `.dockerignore` for containerized deployment.
+A multi-agent travel planning system built with **LangGraph**, **FastAPI**, **Groq** (`openai/gpt-oss-20b`), **Model Context Protocol (MCP)**, and **PostgreSQL**. Building on the baseline multi-agent workflow from Part 1, Part 2 decouples external travel data tools behind standardized MCP servers—combining a remote Streamable HTTP MCP (**Tavily**), a local stdio MCP via `uvx` (**AviationStack**), and a custom local FastMCP stdio server (**OpenWeather**)—while isolating checkpoint persistence inside the `part2_mcp` PostgreSQL schema.
 
 ---
 
-## 🔌 MCP Servers & Tools (`mcp_client.py` & `custom_weather_mcp_server.py`)
+## 1. Problem Definition & Architectural Evolution
 
-All external integrations are wired through `MultiServerMCPClient` in [`mcp_client.py`](./mcp_client.py). Each MCP server initializes lazily and independently so a failure in one server does not break the others.
+### Why Part 1 Needed MCP & Schema Isolation
 
-### 1. Tavily MCP Server (`tavily`)
-- **Transport**: `streamable_http` (`https://mcp.tavily.com/mcp/?tavilyApiKey=...`)
-- **Tool Used**: `tavily_search` via `tavily_mcp_search(query)`
-- **Role**: Fetches up-to-date hotel options and recommendations for the `hotel_agent`.
+- **Tightly Coupled Tool Logic**: Hardcoding external search or lookup helpers directly inside agent nodes makes tools harder to inspect, standardize, or swap across agents and workflows.
+- **Inconsistent Transport & Server Lifecycles**: Remote web search APIs, third-party CLI/MCP packages, and local custom weather tools each behave differently unless wrapped through a uniform MCP client abstraction.
+- **Shared-Database Collision Risk**: Reusing the same PostgreSQL instance across project stages without schema isolation risks mixing checkpoint tables or thread state across versions.
+- **Brittle Local Paths & Environment Mismatches**: Hardcoded Windows drive paths can trigger `unicodeescape` errors or break across folders and containers if not resolved dynamically.
 
-### 2. AviationStack MCP Server (`aviationstack`)
-- **Transport**: `stdio` (`uvx aviationstack-mcp`)
-- **Tools Used**: `list_airports` and `list_airlines` via `aviation_mcp_call(tool_name, tool_args)`
-- **Role**: Supplies airport and airline reference data to `flight_agent`, which uses `ChatGroq` (`FLIGHT_AGENT_PROMPT`) to provide departure/arrival airport guidance, serving airlines, typical flight durations, estimated airfare ranges, peak-season warnings, and booking tips.
+### Two-Stage Progression So Far
 
-### 3. Custom Weather MCP Server (`weather`) — [`custom_weather_mcp_server.py`](./custom_weather_mcp_server.py)
-- **Framework**: `FastMCP("Weather MCP Server")` from `mcp.server.fastmcp`
-- **Transport**: `stdio` (spawned via `sys.executable`)
-- **Data Source**: [OpenWeatherMap](https://openweathermap.org/) API (metric units)
-- **Exposed MCP Tools**:
-  - `get_current_weather(city: str)` — returns current temperature (°C), feels-like temperature, humidity, weather condition, and wind speed.
-  - `get_forecast(city: str)` — returns the next 5 forecast intervals (`datetime`, `temperature`, `weather`).
-- **Destination Extraction**: `extract_destination(query)` in `mcp_client.py` uses `ChatGroq` to extract the target city/country before querying the Weather MCP tools.
+- **Part 1 — Sequential Multi-Agent Baseline**: Implemented the initial LangGraph travel planner and FastAPI interface with PostgreSQL persistence in the `public` schema.
+- **Part 2 — Model Context Protocol (MCP) Integration (This Stage)**: Integrated `MultiServerMCPClient` (`langchain-mcp-adapters`) across remote HTTP (Tavily), `uvx` stdio (AviationStack), and custom FastMCP stdio (`custom_weather_mcp_server.py`), with `PostgresSaver` scoped to the `part2_mcp` schema.
 
 ---
 
-## 🧠 Multi-Agent Architecture
+## 2. Core Theoretical Concepts
 
-Defined in [`backend.py`](./backend.py) using LangGraph's `StateGraph(TravelState)`:
+### A. Stateful Agent Graphs & Reducers (`TravelState`)
+- **Typed State Schema**: LangGraph coordinates specialist agents over a shared `TravelState` dictionary (`messages`, `user_query`, `flight_results`, `hotel_results`, `weather_results`, `itinerary`, `llm_calls`), where each node returns partial state updates.
+- **Append Reducer on Messages (`Annotated[list[AnyMessage], operator.add]`)**: Conversation and status messages accumulate across agent steps via `operator.add`, while result fields (`flight_results`, `hotel_results`, `weather_results`, `itinerary`) store each stage's output cleanly.
+
+### B. Model Context Protocol (MCP) & Transports
+MCP standardizes how an application discovers and invokes tools from external or local servers:
+
+- **Streamable HTTP (`tavily`)**: Connects over HTTP (`https://mcp.tavily.com/mcp/?tavilyApiKey=...`) and exposes `tavily_search` for live hotel and destination web search.
+- **stdio via `uvx` (`aviationstack`)**: Spawns `aviationstack-mcp` as a child process over stdin/stdout with `AVIATION_STACK_API_KEY` passed in the environment for airport and airline reference lookups.
+- **Custom FastMCP over stdio (`weather`)**: Launches `custom_weather_mcp_server.py` using `sys.executable` over stdin/stdout with `OPENWEATHER_API_KEY` in the environment, exposing `get_current_weather` and `get_forecast` tools. Because `MultiServerMCPClient` manages the stdio subprocess lifecycle, you do not need to start `custom_weather_mcp_server.py` manually in a separate terminal.
+
+### C. Per-Server Initialization & Fault Isolation
+- Loading all MCP servers inside a single initialization step can let one unreachable or misconfigured server block unrelated tool calls.
+- Initializing `tavily`, `aviationstack`, and `weather` independently (`initialize_mcp`, `initialize_aviation_tools`, `initialize_weather_tools`) keeps failures isolated to the affected toolset rather than taking down the entire MCP layer.
+
+### D. Dynamic Path Resolution & Token Trimming
+- **Path Resolution**: Resolving local scripts relative to `Path(__file__).resolve().parent` (with raw-string fallback support for local Windows paths) avoids `\U` `unicodeescape` syntax errors and works reliably across directories.
+- **Context Slicing**: Trimming large tool payloads (such as airport/airline listings or weather responses) before formatting prompts helps keep requests within Groq's `openai/gpt-oss-20b` tokens-per-minute budget.
+
+### E. PostgreSQL Schema Isolation (`part2_mcp`)
+Part 2 reuses the existing PostgreSQL database (`trip_947z`) while isolating its LangGraph checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations`) inside the `part2_mcp` schema via `options="-c search_path=part2_mcp,public"` on `psycopg.connect(...)`.
+
+---
+
+## 3. Tech Stack Breakdown
+
+| Category | Technology / Package | Role in TripMate AI (Part 2) |
+| :--- | :--- | :--- |
+| **Agent Orchestration** | LangGraph (`StateGraph`, `START`, `END`) | Orchestrates the multi-agent travel workflow (`flight_agent` -> `hotel_agent` -> `weather_agent` -> `itinerary_agent` -> `final_agent`) with typed state. |
+| **LLM Framework & Model** | LangChain Core, LangChain Groq (`ChatGroq` with `openai/gpt-oss-20b`) | Powers destination extraction, flight guidance synthesis, itinerary generation, and final travel formatting. |
+| **MCP Layer** | MCP Python SDK (`FastMCP`), `langchain-mcp-adapters` (`MultiServerMCPClient`), `uv` / `uvx` | Connects to Tavily HTTP MCP, runs `aviationstack-mcp` via `uvx`, and serves custom weather tools from `custom_weather_mcp_server.py`. |
+| **External Data APIs** | OpenWeather API, AviationStack API, Tavily API | Provides current weather and forecasts, airport/airline data, and web search results for hotel options. |
+| **Backend & Serving** | FastAPI, Uvicorn, Jinja2, `python-dotenv`, `certifi` | Serves the web UI and `/api/travel` endpoint with SSL certificate bundle configuration. |
+| **Persistence** | PostgreSQL, `psycopg`, `psycopg-pool`, `langgraph-checkpoint-postgres` | Stores LangGraph checkpoints under the `part2_mcp` schema. |
+| **Frontend & Packaging** | HTML5, CSS3, JavaScript, Docker | Renders the travel planner UI (with Markdown & PDF export) and supports containerized deployment. |
+
+---
+
+## 4. Architecture & Data Flow
 
 ```text
-START ──▶ flight_agent ──▶ hotel_agent ──▶ weather_agent ──▶ itinerary_agent ──▶ final_agent ──▶ END
-               │                │                │                   │                  │
-        AviationStack MCP   Tavily MCP      Weather MCP          ChatGroq LLM       ChatGroq LLM
-         + ChatGroq LLM   (hotel search)  (current + forecast)  (day-by-day plan)  (7-section output)
+User Query ──► FastAPI (/api/travel) ──► run_travel_agent()
+                                              │
+                                              ▼
+                                        flight_agent
+                                 (aviationstack-mcp via uvx stdio)
+                                              │
+                                              ▼
+                                         hotel_agent
+                               (tavily_search via streamable_http)
+                                              │
+                                              ▼
+                                        weather_agent
+                   (extract_destination + custom_weather_mcp_server.py stdio)
+                                              │
+                                              ▼
+                                       itinerary_agent
+                               (synthesizes day-by-day plan)
+                                              │
+                                              ▼
+                                         final_agent
+                  (formats final response & saves checkpoint in part2_mcp) ──► END
 ```
-
-### Shared State (`TravelState`)
-- `messages`: Accumulated LangChain messages (`AnyMessage`)
-- `user_query`: Original user travel request
-- `flight_results`: Airport/airline guidance generated by `flight_agent`
-- `hotel_results`: Hotel search results from `tavily_mcp_search`
-- `weather_results`: Current weather and forecast from `custom_weather_mcp_server.py`
-- `itinerary`: Practical, budget-aware itinerary generated by `itinerary_agent`
-- `llm_calls`: Step counter across graph execution
-
-### Output Structure (`final_agent`)
-The final assistant response is formatted into seven practical sections:
-1. **Trip Summary**
-2. **Flight Information**
-3. **Hotel Suggestions**
-4. **Weather Information**
-5. **Day-by-Day Itinerary**
-6. **Estimated Budget**
-7. **Final Recommendations**
 
 ---
 
-## 📁 Project Structure
+## 5. Project Structure & Setup
+
+### Folder Structure
 
 ```text
 TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Mcp/
-├── app.py                         # FastAPI server, API routes, and static/template mounting
-├── backend.py                     # LangGraph StateGraph, Groq LLM, and PostgresSaver checkpointer
-├── mcp_client.py                  # MultiServerMCPClient setup for Tavily, AviationStack & Weather MCPs
-├── custom_weather_mcp_server.py   # Custom local FastMCP server for OpenWeatherMap current & forecast
-├── mcp_client_test.py             # Standalone Tavily MCP client test helper
-├── test.py                        # Diagnostic script to verify all MCP server connections & tools
-├── tools/                         # Earlier local custom tool modules (kept for reference)
+├── app.py                          # FastAPI application, UI route, and /api/travel endpoint
+├── backend.py                      # TravelState, specialist agents, LangGraph workflow & part2_mcp PostgresSaver
+├── mcp_client.py                   # MultiServerMCPClient config, per-server tool wrappers & extract_destination
+├── custom_weather_mcp_server.py    # FastMCP server exposing get_current_weather and get_forecast
+├── test.py                         # Diagnostic script to verify MCP server connections & tools
+├── mcp_client_test.py              # Standalone Tavily MCP client test helper
+├── tools/                          # Part 1 local custom tool modules (kept for reference)
 │   ├── __init__.py
 │   ├── flight_tool.py
 │   └── tavily_tool.py
+├── requirements.txt                # Pinned Python dependencies
+├── Dockerfile                      # Container build definition
 ├── templates/
-│   └── index.html                 # Main web UI template
+│   └── index.html                  # Travel planner frontend template
 ├── static/
-│   ├── script.js                  # API calls, thread persistence, Markdown & PDF export
-│   └── style.css                  # Application styling
-├── requirements.txt               # Pinned Python dependencies
-├── Dockerfile                     # Container build configuration (port 8000)
-├── .dockerignore
-├── .gitignore
-├── diagram.excalidraw             # System architecture diagram (Excalidraw)
-├── mcp_demo.excalidraw            # MCP architecture diagram (Excalidraw)
-├── LICENSE                        # MIT License
+│   ├── style.css                   # Frontend styles
+│   └── script.js                   # Client logic for submitting trip queries and rendering results
+├── LICENSE                         # MIT License
 └── README.md
 ```
 
----
+### Local Setup & Execution
 
-## 🌐 API Endpoints (`app.py`)
-
-| Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `GET` | `/` | Serves the TripMate AI web interface (`templates/index.html`). |
-| `POST` | `/api/travel` | Accepts `{"message": "...", "thread_id": "..."}` and returns `thread_id`, `answer`, `flight_results`, `hotel_results`, `weather_results`, `itinerary`, and `llm_calls`. |
-| `GET` | `/health` | Health check returning `{"status": "ok", "message": "AI Travel Planner API is running"}`. |
-
----
-
-## ⚙️ Prerequisites & Environment Variables
-
-### Prerequisites
-- **Python 3.11+**
-- **`uv` / `uvx`** installed and available on `PATH` (required to launch the `aviationstack-mcp` stdio server via `uvx aviationstack-mcp`).
-- **PostgreSQL** database (e.g., local PostgreSQL or hosted PostgreSQL such as Render).
-
-### Environment Variables
-Create a `.env` file in the project root (excluded from Git via `.gitignore`) with the following variables:
-
-```env
-GROQ_API_KEY=your_groq_api_key
-DATABASE_URL=postgresql://user:password@host:port/dbname
-TAVILY_API_KEY=your_tavily_api_key
-AVIATIONSTACK_API_KEY=your_aviationstack_api_key
-OPENWEATHER_API_KEY=your_openweather_api_key
-```
-
-> **Note**: `backend.py` automatically appends `sslmode=require` to `DATABASE_URL` if it is not already present and configures `PostgresSaver` with `search_path=part2_mcp,public`.
-
----
-
-## 🚀 Getting Started
-
-### 1. Clone the Repository
+#### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/Ujjawal07msd/TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Mcp.git
 cd TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Mcp
 ```
 
-### 2. Create a Virtual Environment & Install Dependencies
+#### 2. Create Virtual Environment & Install Dependencies
 
-```bash
+**Windows (PowerShell):**
+
+```powershell
 python -m venv .venv
-```
-
-Activate the virtual environment:
-- **Windows (PowerShell)**:
-  ```powershell
-  .venv\Scripts\Activate.ps1
-  ```
-- **macOS / Linux**:
-  ```bash
-  source .venv/bin/activate
-  ```
-
-Install requirements:
-```bash
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-### 3. Configure `.env`
-Add `GROQ_API_KEY`, `DATABASE_URL`, `TAVILY_API_KEY`, `AVIATIONSTACK_API_KEY`, and `OPENWEATHER_API_KEY` to `.env`.
+**macOS / Linux:**
 
-### 4. Verify MCP Server Connections (Optional)
-Run the diagnostic script to list available tools from `tavily`, `aviationstack`, and `weather` MCP servers:
 ```bash
-python test.py
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-### 5. Run the Web Application
+#### 3. Configure Environment Variables (`.env`)
 
-```bash
+Create a `.env` file in the project root (not committed to Git):
+
+```env
+GROQ_API_KEY=your_groq_api_key
+TAVILY_API_KEY=your_tavily_api_key
+AVIATIONSTACK_API_KEY=your_aviationstack_api_key
+OPENWEATHER_API_KEY=your_openweather_api_key
+DATABASE_URL=postgresql://user:password@host:5432/dbname?sslmode=require
+```
+
+#### 4. Create the `part2_mcp` Schema in PostgreSQL
+
+Run in pgAdmin Query Tool or `psql` on your target database (`trip_947z`):
+
+```sql
+CREATE SCHEMA IF NOT EXISTS part2_mcp;
+```
+
+`backend.py` connects with `options="-c search_path=part2_mcp,public"` and calls `checkpointer.setup()` so checkpoint tables are created inside `part2_mcp`.
+
+#### 5. Start the Server
+
+```powershell
 python app.py
 ```
 
-Or run Uvicorn directly:
-
-```bash
-uvicorn app:app --host 127.0.0.1 --port 8000 --reload
-```
-
-Open your browser at `http://127.0.0.1:8000`.
+Open http://127.0.0.1:8000 in your browser and submit a trip query to test flight, hotel, weather, and itinerary generation.
 
 ---
 
-## 🐳 Run with Docker
+## 6. Testing & Deployment Notes
 
-Build the Docker image:
-```bash
-docker build -t tripmate-ai-mcp .
-```
-
-Run the container with your `.env` file:
-```bash
-docker run -p 8000:8000 --env-file .env tripmate-ai-mcp
-```
-
-Then visit `http://localhost:8000`.
-
----
-
-## 🧰 Tech Stack
-
-- **Agent Orchestration**: LangGraph, LangChain Core
-- **MCP Integration**: `mcp` (`FastMCP`), `langchain-mcp-adapters` (`MultiServerMCPClient`), `uvx` (`aviationstack-mcp`), Tavily MCP, OpenWeatherMap API
-- **LLM Provider**: Groq (`openai/gpt-oss-20b` via `langchain-groq`)
-- **State Persistence**: PostgreSQL (`langgraph-checkpoint-postgres`, `psycopg`)
-- **Backend API**: FastAPI, Uvicorn, Pydantic, Jinja2, `nest_asyncio`
-- **Frontend**: HTML, CSS, Vanilla JavaScript, `marked.js`, `html2pdf.js`
+- **End-to-End MCP Verification**: Run a trip prompt such as `"Plan a 5 days Dubai trip from Delhi with flights, hotels, and sightseeing"` and check terminal logs to confirm `flight_agent`, `hotel_agent`, and `weather_agent` invoke their respective MCP tools. You can also run `python test.py` to list tools from all configured MCP servers.
+- **Schema Check in pgAdmin**: Refresh `trip_947z` → **Schemas** → `part2_mcp` → **Tables** to verify checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations`) are populated under `part2_mcp` without affecting Part 1's `public` schema.
+- **Path & Environment Safety**: Use raw strings or `Path(__file__).resolve().parent` + `sys.executable` for local MCP server paths so Windows backslashes (`\U`) do not cause `SyntaxError`s and child processes use the active Python environment.
+- **Render Deployment**: Deploy with the same PostgreSQL database and `DATABASE_URL` in the same region, and ensure `Dockerfile` (if used) copies `mcp_client.py`, `custom_weather_mcp_server.py`, and dependencies from `requirements.txt`.
 
 ---
 
