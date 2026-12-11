@@ -1,6 +1,31 @@
 # ✈️ TripMate AI — Multi-Agent Travel Planner with Model Context Protocol (MCP)
 
-A multi-agent travel planning system built with **LangGraph**, **FastAPI**, **Groq** (`openai/gpt-oss-20b`), **Model Context Protocol (MCP)**, and **PostgreSQL**. Building on the baseline multi-agent workflow from Part 1, Part 2 decouples external travel data tools behind standardized MCP servers—combining a remote Streamable HTTP MCP (**Tavily**), a local stdio MCP via `uvx` (**AviationStack**), and a custom local FastMCP stdio server (**OpenWeather**)—while isolating checkpoint persistence inside the `part2_mcp` PostgreSQL schema.
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Part%203%20Latest-brightgreen?style=for-the-badge)](https://tripmate-ai-a-multi-agent-travel-planner-g65z.onrender.com)
+[![Part 2 Live Demo](https://img.shields.io/badge/Part%202%20Live%20Demo-MCP%20Integration-blue?style=for-the-badge)](https://tripmate-ai-a-multi-agent-travel-planner-cxfz.onrender.com)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](./LICENSE)
+
+A multi-agent travel planning system built with **LangGraph**, **FastAPI**, **Groq** (`openai/gpt-oss-20b`), **Model Context Protocol (MCP)**, and **PostgreSQL**. Building on the baseline multi-agent workflow from Part 1, **this repository (Part 2)** decouples external travel data tools behind standardized MCP servers—combining a remote Streamable HTTP MCP (**Tavily**), a local stdio MCP via `uvx` (**AviationStack**), and a custom local FastMCP stdio server (**OpenWeather**)—while isolating checkpoint persistence inside the `part2_mcp` PostgreSQL schema.
+
+---
+
+## Project Evolution & Live Deployments
+
+TripMate AI has been developed across three progressive stages, evolving from local tool bindings to standardized MCP servers and finally to a guarded, dynamic supervisor architecture with human-in-the-loop (HITL) review:
+
+| Stage | Architecture & Focus | GitHub Repository | Live Demo |
+| :--- | :--- | :--- | :--- |
+| **Part 1** | **Sequential Multi-Agent Baseline (Local Custom Tools)** — Baseline sequential LangGraph workflow using local custom Python tool functions, FastAPI backend, and PostgreSQL state persistence (`public` schema). | [TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Local-custom-tools](https://github.com/Ujjawal07msd/TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Local-custom-tools) | [Live Demo (Part 1)](https://tripmate-ai-a-multi-agent-travel-planner-b4pv.onrender.com) |
+| **Part 2 (This Repo)** | **Model Context Protocol (MCP) Integration** — Replaced static local helpers with standardized MCP servers (`MultiServerMCPClient`) across remote Streamable HTTP (`Tavily`), `uvx` stdio (`AviationStack`), and custom `FastMCP` stdio (`OpenWeather`), with PostgreSQL schema isolation (`part2_mcp`). | [TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Mcp](https://github.com/Ujjawal07msd/TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Mcp) | [Live Demo (Part 2)](https://tripmate-ai-a-multi-agent-travel-planner-cxfz.onrender.com) |
+| **Part 3** | **Dynamic Supervisor, Input Guardrails, Budget Agent & Human-in-the-Loop (HITL)** — Added model-based input guardrails, dynamic intent-driven supervisor routing with structured constraint extraction, a dedicated budget analysis agent, resumable HITL draft review/feedback (`interrupt()` and `Command(resume=...)`), and PostgreSQL schema isolation (`part3_hitl`). | [TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Mcp--Supervisor-HITL-Guardrails](https://github.com/Ujjawal07msd/TripMate-AI-A-Multi-Agent-Travel-Planner-with-LangGraph-Mcp--Supervisor-HITL-Guardrails) | [Live Demo (Part 3)](https://tripmate-ai-a-multi-agent-travel-planner-g65z.onrender.com) |
+
+### Stage-by-Stage Highlights
+
+1. **Part 1 — Sequential Multi-Agent Baseline (Local Custom Tools)**
+   - Baseline sequential LangGraph workflow using local custom Python tool functions (`tools/`), FastAPI backend, and PostgreSQL state persistence (`public` schema).
+2. **Part 2 — Model Context Protocol (MCP) Integration *(This Repository)***
+   - Replaced static local helpers with standardized MCP servers (`MultiServerMCPClient`) across remote Streamable HTTP (`Tavily`), `uvx` stdio (`AviationStack`), and custom `FastMCP` stdio (`OpenWeather`), with PostgreSQL schema isolation (`part2_mcp`).
+3. **Part 3 — Dynamic Supervisor, Input Guardrails, Budget Agent & Human-in-the-Loop (HITL)**
+   - Added model-based input guardrails, dynamic intent-driven supervisor routing with structured constraint extraction, a dedicated budget analysis agent, resumable HITL draft review/feedback (`interrupt()` and `Command(resume=...)`), and PostgreSQL schema isolation (`part3_hitl`).
 
 ---
 
@@ -13,10 +38,11 @@ A multi-agent travel planning system built with **LangGraph**, **FastAPI**, **Gr
 - **Shared-Database Collision Risk**: Reusing the same PostgreSQL instance across project stages without schema isolation risks mixing checkpoint tables or thread state across versions.
 - **Brittle Local Paths & Environment Mismatches**: Hardcoded Windows drive paths can trigger `unicodeescape` errors or break across folders and containers if not resolved dynamically.
 
-### Two-Stage Progression So Far
+### Three-Stage Progression
 
 - **Part 1 — Sequential Multi-Agent Baseline**: Implemented the initial LangGraph travel planner and FastAPI interface with PostgreSQL persistence in the `public` schema.
-- **Part 2 — Model Context Protocol (MCP) Integration (This Stage)**: Integrated `MultiServerMCPClient` (`langchain-mcp-adapters`) across remote HTTP (Tavily), `uvx` stdio (AviationStack), and custom FastMCP stdio (`custom_weather_mcp_server.py`), with `PostgresSaver` scoped to the `part2_mcp` schema.
+- **Part 2 — Model Context Protocol (MCP) Integration (This Repository)**: Integrated `MultiServerMCPClient` (`langchain-mcp-adapters`) across remote HTTP (Tavily), `uvx` stdio (AviationStack), and custom FastMCP stdio (`custom_weather_mcp_server.py`), with `PostgresSaver` scoped to the `part2_mcp` schema.
+- **Part 3 — Dynamic Supervisor, Guardrails, Budget Agent & HITL**: Evolved the graph from fixed sequential execution to a guarded, intent-routed supervisor architecture with dedicated budget analysis, resumable human-in-the-loop review (`interrupt()` / `Command(resume=...)`), and `part3_hitl` schema isolation.
 
 ---
 
